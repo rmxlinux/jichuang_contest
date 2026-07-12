@@ -313,8 +313,9 @@ set_property -dict [list \
     CONFIG.Use_Byte_Write_Enable {true} \
     CONFIG.Byte_Size {8} \
     CONFIG.Operating_Mode_A {READ_FIRST} \
-    CONFIG.Register_PortA_Output_of_Memory_Primitives {false} \
+    CONFIG.Register_PortA_Output_of_Memory_Primitives {true} \
     CONFIG.Register_PortA_Output_of_Memory_Core {false} \
+    CONFIG.Use_REGCEA_Pin {true} \
     CONFIG.Load_Init_File {true} \
     CONFIG.Coe_File $dram_coe \
 ] [get_ips DRAM_0]

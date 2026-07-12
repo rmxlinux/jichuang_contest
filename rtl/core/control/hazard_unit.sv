@@ -18,9 +18,20 @@ module hazard_unit(
     input  logic  [`RF_BUS]                 i_rs2_addr_f,
     input  logic  [`RF_BUS]                 i_rs1_addr_d,
     input  logic  [`RF_BUS]                 i_rs2_addr_d,
+    input  logic                            i_mem_read_d,
+    input  logic                            i_mem_write_d,
+    input  logic                            i_is_branch_d,
+    input  logic                            i_is_m_ext_d,
+    input  logic                            i_is_rs2_imm_d,
+    input  logic  [3:0]                     i_inst_spec_d,
     input  logic  [`RF_BUS]                 i_rd_addr_e,
     input  logic                            i_mem_read_e,
     input  logic                            i_reg_write_e,//load_use
+    input  logic                            i_is_mul_e,
+    input  logic  [`RF_BUS]                 i_rd_addr_ex2,
+    input  logic                            i_mem_read_ex2,
+    input  logic                            i_reg_write_ex2,
+    input  logic                            i_is_mul_ex2,
 
     input  logic                            i_predict_taken,
     input  logic  [`PC_BUS]                 i_predict_target,
@@ -50,37 +61,40 @@ module hazard_unit(
 );
 
     logic load_use_hazard_raw_e;
-    logic load_use_hazard_raw_f;
-    logic load_use_hazard_hold_d;
-    logic load_use_hazard_hold_f;
     logic load_use_hazard;
+    logic timing_isolated_consumer_d;
+    logic load_dep_rs1_d;
+    logic load_dep_rs2_d;
+    logic mul_use_hazard;
+    logic data_hazard;
 
-    assign load_use_hazard_raw_e = i_mem_read_e && i_reg_write_e && (i_rd_addr_e != '0) &&
-                                   ((i_rd_addr_e == i_rs1_addr_d) || (i_rd_addr_e == i_rs2_addr_d));
-    assign load_use_hazard_raw_f = i_mem_read_e && i_reg_write_e && (i_rd_addr_e != '0) &&
-                                   ((i_rd_addr_e == i_rs1_addr_f) || (i_rd_addr_e == i_rs2_addr_f));
-    assign load_use_hazard = load_use_hazard_raw_e || load_use_hazard_hold_d || load_use_hazard_hold_f;
-
-    always_ff @(posedge i_clk or negedge i_rst_n) begin
-        if (!i_rst_n) begin
-            load_use_hazard_hold_d <= 1'b0;
-            load_use_hazard_hold_f <= 1'b0;
-        end else if (i_error) begin
-            load_use_hazard_hold_d <= 1'b0;
-            load_use_hazard_hold_f <= 1'b0;
-        end else if (i_m_busy || i_mem_busy) begin
-            load_use_hazard_hold_d <= load_use_hazard_hold_d;
-            load_use_hazard_hold_f <= load_use_hazard_hold_f;
-        end else begin
-            load_use_hazard_hold_d <= load_use_hazard_raw_e;
-            load_use_hazard_hold_f <= load_use_hazard_raw_f && !load_use_hazard_raw_e;
-        end
-    end
+    // Keep zero-bubble forwarding for short integer consumers, but insert one
+    // bubble before consumers whose EX2 path expands the asynchronous DCache
+    // result into control, CSR, M-extension, or another cache access network.
+    // This breaks the broad timing cones without paying the cost on every
+    // load-use pair. Immediate-form CSR instructions do not consume rs1.
+    assign timing_isolated_consumer_d =
+        i_mem_read_d || i_mem_write_d || i_is_branch_d || i_is_m_ext_d ||
+        (i_inst_spec_d == `EX_JALR) ||
+        ((i_inst_spec_d == `EX_CSR) && !i_is_rs2_imm_d);
+    assign load_dep_rs1_d = (i_rd_addr_e == i_rs1_addr_d);
+    assign load_dep_rs2_d = (i_rd_addr_e == i_rs2_addr_d) &&
+                            (i_is_branch_d || i_mem_write_d || i_is_m_ext_d);
+    assign load_use_hazard_raw_e =
+        i_mem_read_e && i_reg_write_e && (i_rd_addr_e != '0) &&
+        timing_isolated_consumer_d && (load_dep_rs1_d || load_dep_rs2_d);
+    assign load_use_hazard = load_use_hazard_raw_e;
+    assign mul_use_hazard =
+        (i_is_mul_e && i_reg_write_e && (i_rd_addr_e != '0) &&
+         ((i_rd_addr_e == i_rs1_addr_d) || (i_rd_addr_e == i_rs2_addr_d))) ||
+        (i_is_mul_ex2 && i_reg_write_ex2 && (i_rd_addr_ex2 != '0) &&
+         ((i_rd_addr_ex2 == i_rs1_addr_d) || (i_rd_addr_ex2 == i_rs2_addr_d)));
+    assign data_hazard = load_use_hazard || mul_use_hazard;
 
     always_comb begin
 
-        o_stall_p_f = load_use_hazard || i_m_busy || i_mem_busy;
-        o_stall_f_d = load_use_hazard || i_m_busy || i_mem_busy;
+        o_stall_p_f = data_hazard || i_m_busy || i_mem_busy;
+        o_stall_f_d = data_hazard || i_m_busy || i_mem_busy;
         o_stall_d_e = i_m_busy || i_mem_busy;
         // When EX is busy with MUL/DIV, let the older M1 instruction drain once
         // and inject bubbles into EX/M. Holding EX/M would replay the same M1
@@ -94,7 +108,7 @@ module hazard_unit(
 
         o_flush_p_f = i_error;
         o_flush_f_d = i_error;
-        o_flush_d_e = i_error || (load_use_hazard && !i_m_busy && !i_mem_busy);
+        o_flush_d_e = i_error || (data_hazard && !i_m_busy && !i_mem_busy);
         // Redirect is reported from EX/M1, so the current EX instruction is
         // already a younger wrong-path instruction and must be squashed.
         o_flush_e_m = i_error || (i_m_busy && !i_mem_busy);
@@ -104,7 +118,7 @@ module hazard_unit(
 
         if (i_error) begin
             o_pc_next = i_right_pc;
-        end else if (load_use_hazard || i_m_busy || i_mem_busy) begin
+        end else if (data_hazard || i_m_busy || i_mem_busy) begin
             o_pc_next = i_pc_cur;
         end else begin
             o_pc_next = o_pc_predict;

@@ -52,12 +52,15 @@ module myCPU (
     logic        core_dram_wen;
     logic        core_dram_ren;
     logic [31:0] core_dram_addr;
+    logic [35:0] core_dram_tag_indices;
+    logic [35:0] core_dram_data_indices;
     logic [31:0] core_dram_wdata;
     logic [3:0]  core_dram_mask;
 
     logic        dcache_cpu_ready;
     logic        dcache_cpu_resp_valid;
     logic [31:0] dcache_cpu_rdata;
+    logic [31:0] dcache_fast_rdata;
 
     logic [63:0] perf_cycle_q;
     logic [63:0] perf_dcache_access;
@@ -81,16 +84,19 @@ module myCPU (
         .irom_addr     (irom_addr),
         .irom_ena      (irom_ena),
         .dram_rdata    (dcache_cpu_rdata),
+        .dram_fast_rdata(dcache_fast_rdata),
         .dram_req_ready(dcache_cpu_ready),
         .dram_wen      (core_dram_wen),
         .dram_ren      (core_dram_ren),
         .dram_addr     (core_dram_addr),
+        .dram_tag_indices(core_dram_tag_indices),
+        .dram_data_indices(core_dram_data_indices),
         .dram_wdata    (core_dram_wdata),
         .dram_mask     (core_dram_mask)
     );
 
     DCache #(
-        .LINE_COUNT      (256),
+        .LINE_COUNT      (512),
         .CACHE_ADDR_START(32'h8010_0000),
         .CACHE_ADDR_END  (32'h8014_0000)
     ) u_dcache (
@@ -100,11 +106,14 @@ module myCPU (
         .cpu_req_ready     (dcache_cpu_ready),
         .cpu_req_write     (core_dram_wen),
         .cpu_req_addr      (core_dram_addr),
+        .cpu_req_tag_indices(core_dram_tag_indices),
+        .cpu_req_data_indices(core_dram_data_indices),
         .cpu_req_wdata     (core_dram_wdata),
         .cpu_req_wstrb     (core_dram_mask),
         .cpu_req_uncached  (1'b0),
         .cpu_resp_valid    (dcache_cpu_resp_valid),
         .cpu_resp_rdata    (dcache_cpu_rdata),
+        .cpu_fast_rdata    (dcache_fast_rdata),
         .mem_req_valid     (dmem_req_valid),
         .mem_req_ready     (dmem_req_ready),
         .mem_req_write     (dmem_req_write),
