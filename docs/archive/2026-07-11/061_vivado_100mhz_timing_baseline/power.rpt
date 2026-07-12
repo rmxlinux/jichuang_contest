@@ -1,0 +1,166 @@
+Copyright 1986-2022 Xilinx, Inc. All Rights Reserved. Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+| Tool Version     : Vivado v.2023.2 (win64) Build 4029153 Fri Oct 13 20:14:34 MDT 2023
+| Date             : Sat Jul 11 23:24:59 2026
+| Host             : LAPTOP-6CG4KN49 running 64-bit major release  (build 9200)
+| Command          : report_power -file E:/Resources/03_competitions/26_03_jcs/2607round/superScalar/fpga/build/digital_twin_srcWithMext/exported_reports/commit_c24d8588372f_100mhz_routed_20260711/power.rpt
+| Design           : top
+| Device           : xc7k325tffg900-2
+| Design State     : routed
+| Grade            : commercial
+| Process          : typical
+| Characterization : Production
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Power Report
+
+Table of Contents
+-----------------
+1. Summary
+1.1 On-Chip Components
+1.2 Power Supply Summary
+1.3 Confidence Level
+2. Settings
+2.1 Environment
+2.2 Clock Constraints
+3. Detailed Reports
+3.1 By Hierarchy
+
+1. Summary
+----------
+
++--------------------------+--------------+
+| Total On-Chip Power (W)  | 1.130        |
+| Design Power Budget (W)  | Unspecified* |
+| Power Budget Margin (W)  | NA           |
+| Dynamic (W)              | 0.958        |
+| Device Static (W)        | 0.171        |
+| Effective TJA (C/W)      | 1.8          |
+| Max Ambient (C)          | 83.0         |
+| Junction Temperature (C) | 27.0         |
+| Confidence Level         | Medium       |
+| Setting File             | ---          |
+| Simulation Activity File | ---          |
+| Design Nets Matched      | NA           |
++--------------------------+--------------+
+* Specify Design Power Budget using, set_operating_conditions -design_power_budget <value in Watts>
+
+
+1.1 On-Chip Components
+----------------------
+
++--------------------------+-----------+----------+-----------+-----------------+
+| On-Chip                  | Power (W) | Used     | Available | Utilization (%) |
++--------------------------+-----------+----------+-----------+-----------------+
+| Clocks                   |     0.147 |        6 |       --- |             --- |
+| Slice Logic              |     0.278 |   121742 |       --- |             --- |
+|   LUT as Logic           |     0.269 |    77172 |    203800 |           37.87 |
+|   CARRY4                 |     0.003 |      726 |     50950 |            1.42 |
+|   LUT as Distributed RAM |     0.002 |     2150 |     64000 |            3.36 |
+|   Register               |     0.002 |    27586 |    407600 |            6.77 |
+|   F7/F8 Muxes            |     0.002 |     6409 |    203800 |            3.14 |
+|   LUT as Shift Register  |    <0.001 |        1 |     64000 |           <0.01 |
+|   Others                 |     0.000 |      675 |       --- |             --- |
+| Signals                  |     0.418 |    84086 |       --- |             --- |
+| Block RAM                |     0.004 |       68 |       445 |           15.28 |
+| MMCM                     |     0.107 |        1 |        10 |           10.00 |
+| DSPs                     |    <0.001 |        4 |       840 |            0.48 |
+| I/O                      |     0.004 |       76 |       500 |           15.20 |
+| Static Power             |     0.171 |          |           |                 |
+| Total                    |     1.130 |          |           |                 |
++--------------------------+-----------+----------+-----------+-----------------+
+
+
+1.2 Power Supply Summary
+------------------------
+
++-----------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+| Source    | Voltage (V) | Total (A) | Dynamic (A) | Static (A) | Powerup (A) | Budget (A)  | Margin (A) |
++-----------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+| Vccint    |       1.000 |     0.923 |       0.848 |      0.075 |       NA    | Unspecified | NA         |
+| Vccaux    |       1.800 |     0.089 |       0.061 |      0.029 |       NA    | Unspecified | NA         |
+| Vcco33    |       3.300 |     0.001 |       0.000 |      0.001 |       NA    | Unspecified | NA         |
+| Vcco25    |       2.500 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco18    |       1.800 |     0.001 |       0.000 |      0.001 |       NA    | Unspecified | NA         |
+| Vcco15    |       1.500 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco135   |       1.350 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vcco12    |       1.200 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vccaux_io |       1.800 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vccbram   |       1.000 |     0.004 |       0.000 |      0.004 |       NA    | Unspecified | NA         |
+| MGTAVcc   |       1.000 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| MGTAVtt   |       1.200 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| MGTVccaux |       1.800 |     0.000 |       0.000 |      0.000 |       NA    | Unspecified | NA         |
+| Vccadc    |       1.800 |     0.020 |       0.000 |      0.020 |       NA    | Unspecified | NA         |
++-----------+-------------+-----------+-------------+------------+-------------+-------------+------------+
+
+
+1.3 Confidence Level
+--------------------
+
++-----------------------------+------------+-------------------------------------------------------+------------------------------------------------------------------------------------------------------------+
+| User Input Data             | Confidence | Details                                               | Action                                                                                                     |
++-----------------------------+------------+-------------------------------------------------------+------------------------------------------------------------------------------------------------------------+
+| Design implementation state | High       | Design is routed                                      |                                                                                                            |
+| Clock nodes activity        | High       | User specified more than 95% of clocks                |                                                                                                            |
+| I/O nodes activity          | Medium     | More than 5% of inputs are missing user specification | Provide missing input activity with simulation results or by editing the "By Resource Type -> I/Os" view   |
+| Internal nodes activity     | Medium     | User specified less than 25% of internal nodes        | Provide missing internal nodes activity with simulation results or by editing the "By Resource Type" views |
+| Device models               | High       | Device models are Production                          |                                                                                                            |
+|                             |            |                                                       |                                                                                                            |
+| Overall confidence level    | Medium     |                                                       |                                                                                                            |
++-----------------------------+------------+-------------------------------------------------------+------------------------------------------------------------------------------------------------------------+
+
+
+2. Settings
+-----------
+
+2.1 Environment
+---------------
+
++-----------------------+--------------------------+
+| Ambient Temp (C)      | 25.0                     |
+| ThetaJA (C/W)         | 1.8                      |
+| Airflow (LFM)         | 250                      |
+| Heat Sink             | medium (Medium Profile)  |
+| ThetaSA (C/W)         | 3.3                      |
+| Board Selection       | medium (10"x10")         |
+| # of Board Layers     | 12to15 (12 to 15 Layers) |
+| Board Temperature (C) | 25.0                     |
++-----------------------+--------------------------+
+
+
+2.2 Clock Constraints
+---------------------
+
++--------------+----------------------------+-----------------+
+| Clock        | Domain                     | Constraint (ns) |
++--------------+----------------------------+-----------------+
+| clk_out1_pll | pll_inst/inst/clk_out1_pll |            20.0 |
+| clk_out2_pll | pll_inst/inst/clk_out2_pll |            10.0 |
+| clkfbout_pll | pll_inst/inst/clkfbout_pll |             5.0 |
+| i_sys_clk_p  | i_sys_clk_p                |             5.0 |
++--------------+----------------------------+-----------------+
+
+
+3. Detailed Reports
+-------------------
+
+3.1 By Hierarchy
+----------------
+
++--------------------+-----------+
+| Name               | Power (W) |
++--------------------+-----------+
+| top                |     0.958 |
+|   pll_inst         |     0.113 |
+|     inst           |     0.113 |
+|   student_top_inst |     0.843 |
+|     Core_cpu       |     0.835 |
+|       u_core       |     0.798 |
+|       u_dcache     |     0.036 |
+|     Mem_IROM       |     0.004 |
+|       U0           |     0.004 |
+|     mem_bridge     |     0.004 |
+|       dram_adapter |     0.002 |
++--------------------+-----------+
+
+

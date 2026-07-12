@@ -1,0 +1,322 @@
+{
+  "timestamp": "2026-07-11T19:45:58+08:00",
+  "trigger": "User-requested MUL/DIV 2/16 latency alignment, INT IQ cold parking capacity, and store address/data split",
+  "backup_dir": "rtl/core/backup/20260711_cold_iq_store_split_muldiv216",
+  "files_modified": [
+    {
+      "path": "rtl/core/execute/MulDivPipe.sv",
+      "lines_changed": "4-6",
+      "change_type": "latency_alignment"
+    },
+    {
+      "path": "rtl/ip/MUL_0.sv",
+      "lines_changed": "3-20",
+      "change_type": "simulation_model_alignment"
+    },
+    {
+      "path": "rtl/ip/DIV_0.sv",
+      "lines_changed": "3-24",
+      "change_type": "simulation_model_alignment"
+    },
+    {
+      "path": "fpga/create_vivado_project.tcl",
+      "lines_changed": "342-364",
+      "change_type": "vivado_ip_configuration"
+    },
+    {
+      "path": "rtl/core/issue/CompressedQueue.sv",
+      "lines_changed": "25-29,155-160",
+      "change_type": "interface_extension"
+    },
+    {
+      "path": "rtl/core/issue/IntIssueQueue.sv",
+      "lines_changed": "4-180",
+      "change_type": "microarchitecture_change"
+    },
+    {
+      "path": "rtl/core/issue/MulDivIssueQueue.sv",
+      "lines_changed": "32-35",
+      "change_type": "port_alignment"
+    },
+    {
+      "path": "rtl/core/issue/MemIssueQueue.sv",
+      "lines_changed": "47-198",
+      "change_type": "store_address_data_split"
+    },
+    {
+      "path": "rtl/core/execute/ExecuteCluster.sv",
+      "lines_changed": "13-950",
+      "change_type": "store_request_owner_tracking"
+    },
+    {
+      "path": "rtl/core/execute/StoreBuffer.sv",
+      "lines_changed": "9-285",
+      "change_type": "store_shell_data_fill_and_completion"
+    },
+    {
+      "path": "rtl/core/dispatch/ROB.sv",
+      "lines_changed": "29-237",
+      "change_type": "store_completion_port"
+    },
+    {
+      "path": "rtl/core/backend/CoreBackend.sv",
+      "lines_changed": "149-479",
+      "change_type": "integration_wiring"
+    }
+  ],
+  "cascade_scope": "full_reverify",
+  "verification": [
+    "Verilator lint passed with no error, LATCH, UNOPTFLAT, or MULTIDRIVEN diagnostics.",
+    "RV32UI 40/40, RV32UM 8/8, and RV32MI 4/4 passed.",
+    "srcSmoke passed at 33,087,618 cycles, 30,758,594 commits, IPC 0.929610.",
+    "srcWithMext 500k reached 593,643 commits, IPC 1.187290, RV32I=37, fail=0, M=8.",
+    "srcWithMext 50M reached 60,789,745 commits, IPC 1.215790, RV32I=37, fail=0, M=8, with no assertion failure.",
+    "AMD PG108/PG151 confirm the requested width and latency parameter ranges.",
+    "Fresh Vivado 2023.2 IP generation accepted MUL Use_Mults/Speed/PipeStages=2 and DIV Radix2/32x32/Remainder/Manual=16."
+  ],
+  "remaining_physical_verification": [
+    "Run clean current-worktree synthesis and route at the target CPU clock.",
+    "Do not use the old 061 checkpoint to claim current WNS/TNS or Fmax.",
+    "Check the two-stage MUL, cold reinject path, and StoreBuffer-to-ROB registered completion in routed top paths."
+  ],
+  "notes": "MUL construction is explicitly frozen to DSP primitives (Use_Mults) with Speed goal; DIV remains Radix2 because High Radix cannot directly return the integer remainder required by REM/REMU.",
+  "latest_incremental_fix": {
+    "timestamp": "2026-07-11T21:45:00+08:00",
+    "trigger": "commit 4762e003 100 MHz routed report: 47,536 failing endpoints dominated by completion/writeback, sRAT dispatch, ROB-head recovery, and BPU/PC path families",
+    "backup_dirs": [
+      "backup/20260711_201714",
+      "backup/20260711_203654",
+      "backup/20260711_205339",
+      "backup/20260711_210815",
+      "backup/20260711_211752",
+      "backup/20260711_212655"
+    ],
+    "files_modified": [
+      {
+        "path": "rtl/core/execute/ExecuteCluster.sv",
+        "lines_changed": "writeback bundle, PRF input mux, completion outputs, assertions",
+        "change_type": "registered_writeback_and_all_read_port_bypass"
+      },
+      {
+        "path": "rtl/core/backend/CoreBackend.sv",
+        "lines_changed": "completion wiring and 4-entry allocated dispatch buffer",
+        "change_type": "timing_pipeline_and_resource_ownership_change"
+      },
+      {
+        "path": "rtl/core/dispatch/ROB.sv",
+        "lines_changed": "retire select, ownership state, output staging, assertions",
+        "change_type": "two_wide_registered_retire_stage"
+      },
+      {
+        "path": "rtl/core/frontend/BranchPredictor.sv",
+        "lines_changed": "direction lookup and PHT/BTB update pipeline",
+        "change_type": "gshare_lookup_and_registered_table_rmw"
+      },
+      {
+        "path": "docs/archive/2026-07-11/065_100mhz_timing_rtl_optimization_implementation.md",
+        "lines_changed": "new file",
+        "change_type": "implementation_and_verification_record"
+      }
+    ],
+    "cascade_scope": "full_reverify",
+    "static_checks": [
+      "No module interface or filelist change.",
+      "Only wb_*_q registers drive PRF WE/WADDR/WDATA and backend completion outputs.",
+      "PRF write, wakeup bypass, completion, ROB completion, and BusyTable ready are cycle-aligned.",
+      "sRAT-derived renamed payload ends at dispatch_buffer_entry_q before ROB or IQ ownership.",
+      "ROB head dynamic select ends at retire_stage_entry_q before Commit/recovery fanout.",
+      "PHT/BTB write address/data are driven by table_update_*_q with same-index forwarding.",
+      "Wide writeback, dispatch, retire, and predictor payload registers use valid/count ownership instead of asynchronous payload reset."
+    ],
+    "verification": [
+      "Final Verilator RV32 model and src model compiled successfully.",
+      "RV32MI 4/4, RV32UI 40/40, and RV32UM 8/8 passed.",
+      "srcSmoke passed at 42,504,434 cycles, 30,758,614 commits, IPC 0.723657.",
+      "srcWithMext 500k correctness window: RV32I=37, fail=0, M=8, 618,633 commits, IPC 1.23727; tool status TIMEOUT at the requested fixed limit.",
+      "srcWithMext 50M performance window: RV32I=37, fail=0, M=8, 60,732,969 commits, IPC 1.21466, branch hit rate 97.5573%; tool status TIMEOUT at the requested fixed limit.",
+      "No Verilator assertion or failure marker occurred in the requested regressions."
+    ],
+    "pending_verification": [
+      "Run a clean Vivado 2023.2 synth/place/route at 100 MHz from the current HEAD.",
+      "Confirm complete_prd_reg, srat_q-to-ROB/IQ, and head_q-to-DCache/DRAM path families are absent.",
+      "Re-export WNS/TNS/all failing endpoints, utilization, high-fanout, congestion, DRC, CDC, hold, and recovery reports.",
+      "Do not claim 100 MHz closure until the new routed CPU setup WNS is non-negative and TNS/failing endpoints are zero."
+    ],
+    "notes": "The final gshare predictor reduces the PC feedback cone but lowers srcSmoke IPC versus the prior tournament predictor; the user explicitly accepted this tradeoff for now. The user also explicitly prohibited invoking Vivado during this repair turn."
+  },
+  "latest_structural_timing_fix": {
+    "timestamp": "2026-07-11T23:08:22+08:00",
+    "trigger": "User-requested completion-loop register cut, ROB completion hot/cold field split, stable-slot dispatch ring, and recovery payload CE removal",
+    "backup_dir": "backup/20260711_223858",
+    "files_modified": [
+      {
+        "path": "rtl/core/backend/CoreBackend.sv",
+        "lines_changed": "dispatch ring state and INT/MEM/MUL elastic issue stages",
+        "change_type": "timing_pipeline_and_stable_slot_fifo"
+      },
+      {
+        "path": "rtl/core/dispatch/ROB.sv",
+        "lines_changed": "ROB storage split, ownership vectors, completion writes, retire assembly",
+        "change_type": "hot_cold_payload_split"
+      },
+      {
+        "path": "rtl/core/issue/CompressedQueue.sv",
+        "lines_changed": "payload register process",
+        "change_type": "recovery_ce_removal"
+      },
+      {
+        "path": "rtl/core/dispatch/DispatchUnit.sv",
+        "lines_changed": "MEM dispatch payload register process",
+        "change_type": "recovery_ce_removal"
+      },
+      {
+        "path": "rtl/core/issue/MemIssueQueue.sv",
+        "lines_changed": "stable-slot payload and wakeup register process",
+        "change_type": "recovery_ce_removal"
+      },
+      {
+        "path": "rtl/core/execute/MulDivPipe.sv",
+        "lines_changed": "MUL and DIV metadata payload process",
+        "change_type": "recovery_ce_removal"
+      },
+      {
+        "path": "rtl/core/common/MultiPushFifo.sv",
+        "lines_changed": "FIFO payload write process",
+        "change_type": "recovery_ce_removal"
+      },
+      {
+        "path": "docs/archive/2026-07-11/065_100mhz_timing_rtl_optimization_implementation.md",
+        "lines_changed": "sections 11-16 and current evidence boundary",
+        "change_type": "implementation_record"
+      }
+    ],
+    "cascade_scope": "full_reverify",
+    "static_checks": [
+      "No module interface, parameter, filelist, or memory-map change.",
+      "IQ grant outputs terminate at issue-stage payload registers before PRF read and Execute.",
+      "Dispatch buffer uses head/tail/count ownership and no wide survivor compaction.",
+      "ROB allocation and completion payloads have disjoint write blocks; valid/done are narrow ownership vectors.",
+      "Target wide payload processes no longer use reset, clear, or recovery as a clock enable.",
+      "git diff --check passed."
+    ],
+    "verification": [
+      "Static RTL review only, per user instruction.",
+      "No compile, lint, simulation, or Vivado command was run after this structural fix."
+    ],
+    "pending_verification": [
+      "Rebuild the Verilator models and run RV32MI, RV32UI, RV32UM, srcSmoke, srcWithMext 500k, and srcWithMext 50M.",
+      "Run a clean Vivado 2023.2 synth/place/route at 100 MHz from the current worktree.",
+      "Confirm setup WNS is non-negative, TNS is zero, and failing endpoint count is zero.",
+      "Inspect new top paths, recovery fanout, congestion, hold, DRC, and CDC before claiming closure."
+    ],
+    "notes": "The ROB change is a write-owner/field split, not a claim of physical floorplan banking. Full-state payload reset is intentionally replaced by valid/count/state ownership."
+  },
+  "latest_performance_regression_fix": {
+    "timestamp": "2026-07-11T23:39:29+08:00",
+    "trigger": "Post-structural-fix srcWithMext 50M IPC regressed from 1.214660 to 0.939248 while correctness, branch hit rate, and DCache hit rate remained stable",
+    "diagnostic": {
+      "source": "rtl",
+      "file": "rtl/core/backend/CoreBackend.sv",
+      "error_type": "logic_bug",
+      "message": "The elastic issue stage added one cycle to every fixed-latency INT dependency, and the stable-slot dispatch ring rejected rename while full even when a same-cycle pop released capacity.",
+      "cascade_hint": "full_reverify"
+    },
+    "backup_dir": "backup/20260711_233929",
+    "files_modified": [
+      {
+        "path": "rtl/core/backend/CoreBackend.sv",
+        "lines_changed": "IQ-only scheduler wakeup merge, cross-slot early-wakeup contract, and dispatch ring rename capacity",
+        "change_type": "performance_regression_fix"
+      },
+      {
+        "path": "rtl/core/execute/ExecuteCluster.sv",
+        "lines_changed": "result-ready early wakeup valid and PRD outputs",
+        "change_type": "scheduler_early_wakeup_interface"
+      },
+      {
+        "path": "docs/archive/2026-07-11/065_100mhz_timing_rtl_optimization_implementation.md",
+        "lines_changed": "sections 14 and 17-20",
+        "change_type": "performance_root_cause_and_fix_record"
+      },
+      {
+        "path": "doc/rtl_changes.json",
+        "lines_changed": "latest_performance_regression_fix",
+        "change_type": "change_manifest"
+      }
+    ],
+    "cascade_scope": "full_reverify",
+    "evidence": [
+      "IPC fell from 1.214660 and 60,732,969 commits to 0.939248 and 46,962,398 commits.",
+      "Branch hit rate stayed at 97.55% and DCache hit rate stayed near 98.4%, excluding frontend prediction and cache hit behavior as primary causes.",
+      "Dispatch block cycles rose from 52,518 to 8,485,308 and average dispatch width fell from 1.23275 to 0.954724.",
+      "ROB-head INT wait rose from 12,189,335 to 20,859,368 cycles; ROB-full and free-list-empty pressure also rose by two orders of magnitude."
+    ],
+    "fixes": [
+      "Execute announces scheduler-only PRD wakeup only when wb_valid_d and wb_prf_we_d prove the result will enter wb_q on the current edge.",
+      "Variable-latency load and DIV/REM producers announce only when their real response/completion is present; stores, exceptions, and no-PRD results are excluded.",
+      "BusyTable, ROB, PRF write, and Execute result bypass continue to use architectural exec_complete signals only.",
+      "Dispatch ring rename capacity subtracts same-cycle pop_count, allowing full+pop+push without payload compaction.",
+      "Early wakeup is localized to the three IQs and removed from DispatchUnit and dispatch-buffer payload updates to limit fanout.",
+      "A VERILATOR_TB assertion requires every early wakeup to produce the same PRD on the following-cycle completion slot.",
+      "A proposed FreeList commit-free same-cycle allocation bypass was fully reverted because its 0.66% potential IPC benefit did not justify a new Commit-to-Rename timing path."
+    ],
+    "verification": [
+      "student_top difftest model rebuilt successfully; no new combinational-loop diagnostic was introduced.",
+      "Final IQ-only localized version srcWithMext 500k: RV32I=37, fail=0, M=8, IPC=1.23197, no assertion failure.",
+      "Pre-localization general result-ready version srcWithMext 50M: 60,329,924 commits, IPC=1.20660, RV32I=37, fail=0, M=8, no assertion failure.",
+      "The 50M result improves 28.47% over IPC 0.939248 and is 0.66% below the pre-structural target IPC 1.214660.",
+      "FreeList source matches backup/20260711_233929/FreeList.sv byte-for-byte after reverting the timing-risky bypass.",
+      "No Vivado command was run."
+    ],
+    "pending_verification": [
+      "Run full RV32MI, RV32UI, and RV32UM.",
+      "Run srcSmoke when a broader functional regression is desired.",
+      "Optionally rerun srcWithMext 50M on the final IQ-only localized version; its 500k IPC is identical to the measured general-wakeup version.",
+      "After functional acceptance, run a fresh 100 MHz Vivado implementation and confirm the early scheduler path ends at issue payload registers without restoring the old completion long loop."
+    ],
+    "notes": "The final version deliberately accepts the remaining approximately 0.66% gap rather than creating a Commit/FreeList-to-Rename combinational bypass. User requested small simulation only after the final fanout localization."
+  },
+  "latest_src1_livelock_fix": {
+    "timestamp": "2026-07-12T10:00:00+08:00",
+    "trigger": "src1 stopped committing near PC 0x80000420 and remained in ROB-head INT wait plus LSU partial-alias block until the 5,000,000-cycle timeout",
+    "diagnostic": {
+      "source": "rtl",
+      "file": "rtl/core/execute/ExecuteCluster.sv",
+      "error_type": "logic_bug",
+      "message": "A store left MEM-IQ before src2 was ready; its producer completed after address issue but before the request/StoreBuffer data owner became visible, so the one-cycle completion was lost and an aliasing load blocked forever.",
+      "cascade_hint": "full_reverify"
+    },
+    "backup_dir": "backup/20260712_100000",
+    "files_modified": [
+      {
+        "path": "rtl/core/execute/ExecuteCluster.sv",
+        "lines_changed": "one-cycle store completion hold/capture plus completion/wakeup/PRF/CSR recovery isolation",
+        "change_type": "store_data_lost_wakeup_fix"
+      },
+      {
+        "path": "docs/archive/2026-07-12/067_src1_recovery_writeback_livelock_fix.md",
+        "lines_changed": "new file",
+        "change_type": "root_cause_and_fix_record"
+      },
+      {
+        "path": "doc/rtl_changes.json",
+        "lines_changed": "latest_src1_livelock_fix",
+        "change_type": "change_manifest"
+      }
+    ],
+    "cascade_scope": "full_reverify",
+    "static_checks": [
+      "No module interface, parameter, filelist, or memory-map change.",
+      "A one-cycle PRD/result hold closes the gap between early store-address issue and request/StoreBuffer data ownership.",
+      "Recovery clears the held completion and masks ROB completion, early wakeup, PRF/CSR writes, local writeback bypass, and issue acceptance.",
+      "git diff --check passed."
+    ],
+    "verification": [
+      "Rebuilt student_top Verilator/difftest model successfully.",
+      "src1 20k: 11,417 commits and last PC 0x80001d1c versus the failing 1,050 commits at PC 0x80000420.",
+      "src1 1M: 607,804 commits with continued progress.",
+      "src1 5M: 3,043,208 commits, last PC 0x80000574, and no recurrence of permanent partial-alias livelock; the fixed-cycle run ended TIMEOUT before the pass marker."
+    ],
+    "notes": "The primary fix preserves split store address/data issue while retaining one extra completion beat. ROB indices are recycled without a generation tag, so clear_i also blocks old-path completion and wakeup at the observation boundary."
+  }
+}
