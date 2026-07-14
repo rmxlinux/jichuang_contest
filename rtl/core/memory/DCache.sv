@@ -4,7 +4,7 @@
 // One byte lane of one cache-line word bank.
 //
 // Keep this as a conventional simple-dual-port distributed-RAM template:
-// - asynchronous read preserves the existing same-cycle DCache hit lookup;
+// - asynchronous read preserves the same-cycle LW-only fast path;
 // - synchronous write matches store-hit and refill updates;
 // - there is deliberately no reset on the memory contents.  valid_q in DCache
 //   is the architectural reset state and masks uninitialized data.
@@ -37,7 +37,10 @@ endmodule
 // Timing contract:
 // - External memory is a single-outstanding ready/valid port. Reads complete
 //   only when mem_resp_valid is asserted; writes complete on req handshake.
-// - Cacheable hit data is registered on the clock edge that lets M1 advance, so
+// - Cache lookup starts from the EX address. Tag fragments, valid and the
+//   selected word are registered on the edge that moves the request into M1;
+//   this removes LUTRAM from M1 ready/forwarding without adding a hit cycle.
+// - Cacheable hit data is registered again on the edge that lets M1 advance, so
 //   the existing M2 stage can consume it in the next cycle.
 // - Returned load data is shifted down by the original byte offset, matching the
 //   current DramBramAdapter contract used by stage_m2.
@@ -62,12 +65,16 @@ module DCache #(
     input  logic [31:0] cpu_req_addr,
     input  logic [(4*$clog2(LINE_COUNT))-1:0] cpu_req_tag_indices,
     input  logic [(4*$clog2(LINE_COUNT))-1:0] cpu_req_data_indices,
+    input  logic [31:0] cpu_probe_addr,
+    input  logic        cpu_probe_advance,
+    input  logic        cpu_probe_kill,
     input  logic [31:0] cpu_req_wdata,
     input  logic [3:0]  cpu_req_wstrb,
     input  logic        cpu_req_uncached,
     output logic        cpu_resp_valid,
     output logic [31:0] cpu_resp_rdata,
-    output logic [31:0] cpu_fast_rdata,
+    output logic [31:0] cpu_m1_rdata,
+    output logic [31:0] cpu_fast_word,
 
     output logic        mem_req_valid,
     input  logic        mem_req_ready,
@@ -107,15 +114,40 @@ module DCache #(
     (* ram_style = "distributed" *) logic [4:0] tag_q2 [0:LINE_COUNT-1];
     (* ram_style = "distributed" *) logic [3:0] tag_q3 [0:LINE_COUNT-1];
 
-    // Four word banks, each split into four byte-lane LUTRAMs.  Keeping every
-    // physical memory as a one-dimensional LINE_COUNT x 8 array avoids the previous
-    // three-dimensional data_q array being expanded into 65,536 flip-flops.
+    // Four word banks, each split into four byte-lane LUTRAMs. The ordinary
+    // response remains registered; the asynchronous word is exposed only to
+    // the timing-bounded LW/simple-ALU late-bypass path.
     logic [31:0] data_word_read_c [0:WORDS_PER_LINE-1];
-    logic        data_write_en_c;
-    logic [INDEX_W-1:0] data_write_index_c;
-    logic [1:0]  data_write_word_c;
-    logic [31:0] data_write_data_c;
-    logic [3:0]  data_write_mask_c;
+    logic        data_write_cmd_en_c;
+    logic [INDEX_W-1:0] data_write_cmd_index_c;
+    logic [1:0]  data_write_cmd_word_c;
+    logic [31:0] data_write_cmd_data_c;
+    logic [3:0]  data_write_cmd_mask_c;
+
+    // Register one write command at the DCache boundary, then distribute it to
+    // four word-local copies.  The old combinational implementation drove the
+    // write-enable pins of all sixteen byte-bank LUTRAMs directly from the tag
+    // lookup/hit chain.  Besides making that chain the WNS path, the shared
+    // write address reached roughly two thousand physical RAM pins.
+    //
+    // Payload registers deliberately have no reset.  The word enable is the
+    // validity state and masks them until a real store-hit/refill command has
+    // been captured.
+    logic [WORDS_PER_LINE-1:0] data_write_word_en_q;
+    logic [INDEX_W-1:0] data_write_index_q [0:WORDS_PER_LINE-1];
+    logic [31:0] data_write_data_q [0:WORDS_PER_LINE-1];
+    logic [3:0]  data_write_mask_q [0:WORDS_PER_LINE-1];
+    logic [31:0] probe_word_q [0:WORDS_PER_LINE-1];
+    logic        probe_pending_valid_q;
+    logic [1:0]  probe_pending_word_q;
+    logic [31:0] probe_pending_data_q;
+    logic [3:0]  probe_pending_mask_q;
+    logic [4:0]  probe_tag_q0;
+    logic [4:0]  probe_tag_q1;
+    logic [4:0]  probe_tag_q2;
+    logic [3:0]  probe_tag_q3;
+    logic        probe_line_valid_q;
+    logic        probe_valid_q;
 
     logic [31:0] miss_addr_q;
     logic [1:0]  miss_target_word_q;
@@ -125,6 +157,7 @@ module DCache #(
     logic        resp_valid_q;
 
     logic [INDEX_W-1:0] req_index_c;
+    logic [INDEX_W-1:0] probe_index_c;
     logic [31:TAG_LSB]  req_tag_c;
     logic [1:0]         req_word_c;
     logic               req_cacheable_c;
@@ -149,11 +182,10 @@ module DCache #(
                     .clk       (clk),
                     .read_addr (cpu_req_data_indices[word_idx*INDEX_W +: INDEX_W]),
                     .read_data (data_word_read_c[word_idx][byte_idx*8 +: 8]),
-                    .write_en  (data_write_en_c &&
-                                (data_write_word_c == 2'(word_idx)) &&
-                                data_write_mask_c[byte_idx]),
-                    .write_addr(data_write_index_c),
-                    .write_data(data_write_data_c[byte_idx*8 +: 8])
+                    .write_en  (data_write_word_en_q[word_idx] &&
+                                data_write_mask_q[word_idx][byte_idx]),
+                    .write_addr(data_write_index_q[word_idx]),
+                    .write_data(data_write_data_q[word_idx][byte_idx*8 +: 8])
                 );
             end
         end
@@ -165,18 +197,75 @@ module DCache #(
     assign req_index_c = cpu_req_addr[TAG_LSB-1:4];
     assign req_tag_c   = cpu_req_addr[31:TAG_LSB];
     assign req_word_c  = cpu_req_addr[3:2];
-    assign req_tag_match_c[0] =
-        tag_q0[cpu_req_tag_indices[0*INDEX_W +: INDEX_W]] == cpu_req_addr[17:13];
-    assign req_tag_match_c[1] =
-        tag_q1[cpu_req_tag_indices[1*INDEX_W +: INDEX_W]] == cpu_req_addr[22:18];
-    assign req_tag_match_c[2] =
-        tag_q2[cpu_req_tag_indices[2*INDEX_W +: INDEX_W]] == cpu_req_addr[27:23];
-    assign req_tag_match_c[3] =
-        tag_q3[cpu_req_tag_indices[3*INDEX_W +: INDEX_W]] == cpu_req_addr[31:28];
+    assign req_tag_match_c[0] = probe_tag_q0 == cpu_req_addr[17:13];
+    assign req_tag_match_c[1] = probe_tag_q1 == cpu_req_addr[22:18];
+    assign req_tag_match_c[2] = probe_tag_q2 == cpu_req_addr[27:23];
+    assign req_tag_match_c[3] = probe_tag_q3 == cpu_req_addr[31:28];
     assign req_hit_c   = req_cacheable_c &&
-                         valid_q[cpu_req_tag_indices[0 +: INDEX_W]] &&
+                         probe_valid_q && probe_line_valid_q &&
                          (&req_tag_match_c);
-    assign cache_word_c = data_word_read_c[req_word_c];
+    assign probe_index_c = cpu_probe_addr[TAG_LSB-1:4];
+    // Register every asynchronous word-bank output directly at the EX/M1
+    // boundary. Selecting one of four words after this boundary removes both
+    // the word mux and the pending-write byte mux from the LUTRAM capture path.
+    // A write that reaches the RAM on this edge is carried as compact bypass
+    // metadata and merged on the registered M1 side below.
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            probe_line_valid_q <= 1'b0;
+            probe_valid_q      <= 1'b0;
+            probe_pending_valid_q <= 1'b0;
+        end else if (cpu_probe_advance) begin
+            if (cpu_probe_kill) begin
+                probe_valid_q <= 1'b0;
+                probe_pending_valid_q <= 1'b0;
+            end else begin
+                for (int word_idx = 0; word_idx < WORDS_PER_LINE; word_idx++) begin
+                    probe_word_q[word_idx] <= data_word_read_c[word_idx];
+                end
+                probe_tag_q0       <= tag_q0[cpu_req_tag_indices[0*INDEX_W +: INDEX_W]];
+                probe_tag_q1       <= tag_q1[cpu_req_tag_indices[1*INDEX_W +: INDEX_W]];
+                probe_tag_q2       <= tag_q2[cpu_req_tag_indices[2*INDEX_W +: INDEX_W]];
+                probe_tag_q3       <= tag_q3[cpu_req_tag_indices[3*INDEX_W +: INDEX_W]];
+                probe_line_valid_q <= valid_q[probe_index_c];
+                probe_valid_q      <= 1'b1;
+                probe_pending_valid_q <= 1'b0;
+                for (int word_idx = 0; word_idx < WORDS_PER_LINE; word_idx++) begin
+                    if (data_write_word_en_q[word_idx] &&
+                        (data_write_index_q[word_idx] == probe_index_c)) begin
+                        probe_pending_valid_q <= 1'b1;
+                        probe_pending_word_q  <= 2'(word_idx);
+                        probe_pending_data_q  <= data_write_data_q[word_idx];
+                        probe_pending_mask_q  <= data_write_mask_q[word_idx];
+                    end
+                end
+            end
+        end
+    end
+
+    // Merge the write that coincided with probe capture first, then the newer
+    // live write command. This preserves consecutive store/load ordering even
+    // though the raw LUTRAM outputs are captured without a byte mux.
+    always_comb begin
+        cache_word_c = probe_word_q[req_word_c];
+        if (probe_pending_valid_q && (probe_pending_word_q == req_word_c)) begin
+            for (int byte_idx = 0; byte_idx < 4; byte_idx++) begin
+                if (probe_pending_mask_q[byte_idx]) begin
+                    cache_word_c[byte_idx*8 +: 8] =
+                        probe_pending_data_q[byte_idx*8 +: 8];
+                end
+            end
+        end
+        if (data_write_word_en_q[req_word_c] &&
+            (data_write_index_q[req_word_c] == req_index_c)) begin
+            for (int byte_idx = 0; byte_idx < 4; byte_idx++) begin
+                if (data_write_mask_q[req_word_c][byte_idx]) begin
+                    cache_word_c[byte_idx*8 +: 8] =
+                        data_write_data_q[req_word_c][byte_idx*8 +: 8];
+                end
+            end
+        end
+    end
 
     assign miss_index_c = miss_addr_q[TAG_LSB-1:4];
     assign miss_tag_c   = miss_addr_q[31:TAG_LSB];
@@ -190,26 +279,43 @@ module DCache #(
     // low-bit aligned at the CPU/SoC interface; only the cached copy is shifted
     // into its addressed byte lanes here, matching DramBramAdapter semantics.
     always_comb begin
-        data_write_en_c    = 1'b0;
-        data_write_index_c = '0;
-        data_write_word_c  = 2'd0;
-        data_write_data_c  = 32'd0;
-        data_write_mask_c  = 4'b0000;
+        data_write_cmd_en_c    = 1'b0;
+        data_write_cmd_index_c = '0;
+        data_write_cmd_word_c  = 2'd0;
+        data_write_cmd_data_c  = 32'd0;
+        data_write_cmd_mask_c  = 4'b0000;
 
         if (!rst) begin
             if ((state_q == DC_IDLE) && cpu_req_valid && cpu_req_write &&
                 mem_req_ready && req_cacheable_c && req_hit_c) begin
-                data_write_en_c    = 1'b1;
-                data_write_index_c = req_index_c;
-                data_write_word_c  = req_word_c;
-                data_write_data_c  = store_shifted_data_c;
-                data_write_mask_c  = store_shifted_mask_c;
+                data_write_cmd_en_c    = 1'b1;
+                data_write_cmd_index_c = req_index_c;
+                data_write_cmd_word_c  = req_word_c;
+                data_write_cmd_data_c  = store_shifted_data_c;
+                data_write_cmd_mask_c  = store_shifted_mask_c;
             end else if ((state_q == DC_MISS_WAIT) && mem_resp_valid) begin
-                data_write_en_c    = 1'b1;
-                data_write_index_c = miss_index_c;
-                data_write_word_c  = fill_word_q;
-                data_write_data_c  = mem_resp_rdata;
-                data_write_mask_c  = 4'b1111;
+                data_write_cmd_en_c    = 1'b1;
+                data_write_cmd_index_c = miss_index_c;
+                data_write_cmd_word_c  = fill_word_q;
+                data_write_cmd_data_c  = mem_resp_rdata;
+                data_write_cmd_mask_c  = 4'b1111;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            data_write_word_en_q <= '0;
+        end else begin
+            for (int word_idx = 0; word_idx < WORDS_PER_LINE; word_idx++) begin
+                data_write_word_en_q[word_idx] <= data_write_cmd_en_c &&
+                                                   (data_write_cmd_word_c == 2'(word_idx));
+                if (data_write_cmd_en_c &&
+                    (data_write_cmd_word_c == 2'(word_idx))) begin
+                    data_write_index_q[word_idx] <= data_write_cmd_index_c;
+                    data_write_data_q[word_idx]  <= data_write_cmd_data_c;
+                    data_write_mask_q[word_idx]  <= data_write_cmd_mask_c;
+                end
             end
         end
     end
@@ -271,17 +377,14 @@ module DCache #(
                             (state_q == DC_UNCACHED_REPLAY) ||
                             (state_q == DC_MISS_REPLAY);
     assign cpu_resp_rdata = resp_rdata_q;
+    assign cpu_m1_rdata = (state_q == DC_IDLE) ?
+                          (cache_word_c >> {cpu_req_addr[1:0], 3'b000}) :
+                          resp_rdata_q;
 
-    // Same-cycle hit/replay data for the M1->EX2 late-bypass path.  The normal
-    // registered response remains unchanged for M2/WB and for the external
-    // ready/valid contract.
-    // Data is a don't-care while the request is blocked. Presenting the
-    // asynchronous word independently of tag hit keeps the tag comparator off
-    // the 32-bit fast-data network; cpu_req_ready still prevents a miss or
-    // uncached request from advancing until resp_rdata_q is valid for replay.
-    assign cpu_fast_rdata = (state_q == DC_IDLE) ?
-                            (cache_word_c >> {cpu_req_addr[1:0], 3'b000}) :
-                            resp_rdata_q;
+    // The only combinational cache-data export is an aligned 32-bit word.
+    // Byte/halfword rotation and extension stay on the registered M2 path, so
+    // they cannot expand the late-bypass timing cone.
+    assign cpu_fast_word = (state_q == DC_IDLE) ? cache_word_c : resp_rdata_q;
 
     always_ff @(posedge clk) begin
         if (rst) begin

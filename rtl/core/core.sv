@@ -18,13 +18,17 @@ module core(
     output logic                                     irom_ena,   // assign irom_ena = stall_p_f;
 
     input  logic  [`DATA_BUS]                        dram_rdata,
-    input  logic  [`DATA_BUS]                        dram_fast_rdata,
+    input  logic  [`DATA_BUS]                        dram_m1_rdata,
+    input  logic  [`DATA_BUS]                        dram_fast_word,
     input  logic                                     dram_req_ready,
     output logic                                     dram_wen,
     output logic                                     dram_ren,
     output logic  [`RAM_ADDR_BUS]                    dram_addr,
     output logic  [35:0]                             dram_tag_indices,
     output logic  [35:0]                             dram_data_indices,
+    output logic  [`RAM_ADDR_BUS]                    dram_probe_addr,
+    output logic                                     dram_probe_advance,
+    output logic                                     dram_probe_kill,
     output logic  [`DATA_BUS]                        dram_wdata,
     output logic  [3:0]                              dram_mask
 
@@ -32,10 +36,13 @@ module core(
     logic [`PC_BUS]   pc_next_hz;
     logic [`PC_BUS]   pc_p;
     logic [`PC_BUS]   pc_predict_p;
+    logic [7:0]       bpu_pht_idx_p;
     logic [`PC_BUS]   pc_pf;
     logic [`PC_BUS]   pc_predict_pf;
+    logic [7:0]       bpu_pht_idx_pf;
     logic             valid_pf;
     logic [`PC_BUS]   pc_predict_f;
+    logic [7:0]       bpu_pht_idx_f;
     logic [`INST_BUS] inst_f;
     logic [`PC_BUS]   pc_f;
     logic             predict_taken_f;
@@ -44,12 +51,15 @@ module core(
     logic [`PC_BUS]   pc_d;
     logic [`INST_BUS] inst_d;
     logic [`PC_BUS]   pc_predict_d;
+    logic [7:0]       bpu_pht_idx_d;
 
     logic             mem_read_d;
     logic             mem_write_d;
     logic             reg_write_d;
     logic             wb_src_d;
     logic             is_rs2_imm_d;
+    logic             uses_rs1_d;
+    logic             uses_rs2_d;
     logic [3:0]       inst_spec_d;
     logic [3:0]       alu_ctrl_d;
     logic [2:0]       func3_d;
@@ -87,6 +97,7 @@ module core(
     logic [`PC_BUS]   pc_e;
     logic [`PC_BUS]   pc_target_e;
     logic [`PC_BUS]   pc_predict_e;
+    logic [7:0]       bpu_pht_idx_e;
     logic             is_m_ext_e;
     logic [2:0]       m_op_e;
     logic [11:0]      csr_addr_e;
@@ -114,6 +125,11 @@ module core(
     logic             update_en_e;
     logic [`PC_BUS]   update_pc_e;
     logic [`PC_BUS]   update_target_e;
+    logic [`PC_BUS]   update_bpu_target_e;
+    logic [7:0]       update_pht_idx_e;
+    logic             update_is_cond_e;
+    logic             update_is_call_e;
+    logic             update_is_return_e;
     logic             error_e;
 
     logic [`RF_BUS]   rd_addr_m;
@@ -132,19 +148,22 @@ module core(
     logic             update_en_m;
     logic [`PC_BUS]   update_pc_m;
     logic [`PC_BUS]   update_target_m;
+    logic [`PC_BUS]   update_bpu_target_m;
+    logic [7:0]       update_pht_idx_m;
+    logic             update_is_cond_m;
+    logic             update_is_call_m;
+    logic             update_is_return_m;
     logic             branch_error_m;
 
     logic [`RF_BUS]   rd_addr_m2;
     logic [`DATA_BUS] alu_res_m2;
     logic             wb_src_m2;
     logic             reg_write_m2;
-    logic [3:0]       mem_mask_m2;
-    logic             load_unsigned_m2;
     logic             is_mul_m2;
     logic [`M_OP_BUS] m_op_m2;
+    logic [`DATA_BUS] mem_data_m;
     logic [`DATA_BUS] mem_data_m2;
     logic [`DATA_BUS] wb_data_m2;
-    logic [`DATA_BUS] load_data_m_fast;
 
     logic [`RF_BUS]   rd_addr_w;
     logic             reg_write_w;
@@ -152,10 +171,15 @@ module core(
     logic             is_mul_w;
     logic [`M_OP_BUS] m_op_w;
     logic [`DATA_BUS] wb_data_arch;
-    logic [`DATA_BUS] mul_result_fifo [0:3];
-    logic [1:0]       mul_fifo_head;
-    logic [1:0]       mul_fifo_tail;
+    // Keep the result queue as an explicit fixed-head register FIFO.  A
+    // circular array makes Vivado infer an asynchronous RAMD32 read from the
+    // head pointer, placing that lookup in the late WB-to-EX/DCache path.
+    logic [`DATA_BUS] mul_fifo_data0;
+    logic [`DATA_BUS] mul_fifo_data1;
+    logic [`DATA_BUS] mul_fifo_data2;
+    logic [`DATA_BUS] mul_fifo_data3;
     logic [2:0]       mul_fifo_count;
+    logic             mul_fifo_nonempty;
     logic             mul_wb_consume;
     logic             mul_fifo_enqueue;
     logic             mul_fifo_dequeue;
@@ -174,12 +198,21 @@ module core(
     logic             m_busy_e;
     logic             mem_req_m;
     logic             mem_busy_m;
+    logic             fast_load_alu_d;
 
     assign irom_addr = pc_p;
     assign irom_ena  = !stall_p_f;
     assign pc_target_d = pc_d + imm_d;
     assign mem_req_m  = mem_read_m || mem_write_m;
     assign mem_busy_m = mem_req_m && !dram_req_ready;
+    assign fast_load_alu_d = reg_write_d && !mem_read_d && !mem_write_d &&
+                             !is_branch_d && !is_m_ext_d &&
+                             (inst_spec_d == '0) &&
+                             ((alu_ctrl_d == `ALU_ADD) ||
+                              (alu_ctrl_d == `ALU_SUB) ||
+                              (alu_ctrl_d == `ALU_AND) ||
+                              (alu_ctrl_d == `ALU_OR)  ||
+                              (alu_ctrl_d == `ALU_XOR));
 
     stage_pc u_stage_pc (
         .i_clk       (clk),
@@ -195,8 +228,10 @@ module core(
         .i_stall      (stall_p_f),
         .i_pc         (pc_p),
         .i_pc_predict (pc_predict_p),
+        .i_bpu_pht_idx(bpu_pht_idx_p),
         .o_pc         (pc_pf),
         .o_pc_predict (pc_predict_pf),
+        .o_bpu_pht_idx(bpu_pht_idx_pf),
         .o_valid      (valid_pf)
     );
 
@@ -204,22 +239,32 @@ module core(
         .i_pc         (pc_pf),
         .i_inst       (irom_data),
         .i_pc_predict (pc_predict_pf),
+        .i_bpu_pht_idx(bpu_pht_idx_pf),
         .i_valid      (valid_pf),
         .o_pc         (pc_f),
         .o_inst       (inst_f),
-        .o_pc_predict (pc_predict_f)
+        .o_pc_predict (pc_predict_f),
+        .o_bpu_pht_idx(bpu_pht_idx_f)
     );
 
-    bpu_top u_bpu_top (
+    bpu_top #(
+        .ENABLE_GSHARE(1'b1),
+        .ENABLE_RAS   (1'b1)
+    ) u_bpu_top (
         .i_clk           (clk),
         .i_rst_n         (rst_n),
         .i_pc_cur        (pc_p),
         .i_update_en     (update_en_m),
         .i_update_taken  (update_taken_m),
-        .i_update_target (update_target_m),
+        .i_update_bpu_target(update_bpu_target_m),
         .i_update_pc     (update_pc_m),
+        .i_update_pht_idx(update_pht_idx_m),
+        .i_update_is_cond(update_is_cond_m),
+        .i_update_is_call(update_is_call_m),
+        .i_update_is_return(update_is_return_m),
         .o_predict_taken (predict_taken_f),
-        .o_predict_target(predict_target_f)
+        .o_predict_target(predict_target_f),
+        .o_predict_pht_idx(bpu_pht_idx_p)
     );
 
     hazard_unit u_hazard_unit (
@@ -230,14 +275,12 @@ module core(
         .i_rs2_addr_f    (inst_f[24:20]),
         .i_rs1_addr_d    (rs1_addr_d),
         .i_rs2_addr_d    (rs2_addr_d),
-        .i_mem_read_d    (mem_read_d),
-        .i_mem_write_d   (mem_write_d),
-        .i_is_branch_d   (is_branch_d),
-        .i_is_m_ext_d    (is_m_ext_d),
-        .i_is_rs2_imm_d  (is_rs2_imm_d),
-        .i_inst_spec_d   (inst_spec_d),
+        .i_uses_rs1_d    (uses_rs1_d),
+        .i_uses_rs2_d    (uses_rs2_d),
+        .i_fast_load_alu_d(fast_load_alu_d),
         .i_rd_addr_e     (rd_addr_e),
         .i_mem_read_e    (mem_read_e),
+        .i_mem_mask_e    (mem_mask_e),
         .i_reg_write_e   (reg_write_e),
         .i_is_mul_e      (is_m_ext_e && !m_op_e[2]),
         .i_rd_addr_ex2   (rd_addr_ex2),
@@ -272,9 +315,11 @@ module core(
         .i_pc_f_d     (pc_f),
         .i_inst_f_d   (inst_f),
         .i_pc_predict (pc_predict_f),
+        .i_bpu_pht_idx(bpu_pht_idx_f),
         .o_pc_f_d     (pc_d),
         .o_inst_f_d   (inst_d),
-        .o_pc_predict (pc_predict_d)
+        .o_pc_predict (pc_predict_d),
+        .o_bpu_pht_idx(bpu_pht_idx_d)
     );
 
     stage_id u_stage_id (
@@ -291,6 +336,8 @@ module core(
         .o_reg_write     (reg_write_d),
         .o_wb_src        (wb_src_d),
         .o_is_rs2_imm    (is_rs2_imm_d),
+        .o_uses_rs1      (uses_rs1_d),
+        .o_uses_rs2      (uses_rs2_d),
         .o_inst_spec     (inst_spec_d),
         .o_alu_ctrl      (alu_ctrl_d),
         .o_func3         (func3_d),
@@ -346,6 +393,7 @@ module core(
         .i_pc_d_e        (pc_d),
         .i_pc_target     (pc_target_d),
         .i_pc_predict    (pc_predict_d),
+        .i_bpu_pht_idx   (bpu_pht_idx_d),
         .i_rs1_fwd_sel   (rs1_fwd_sel_d),
         .i_rs2_fwd_sel   (rs2_fwd_sel_d),
         .i_is_m_ext      (is_m_ext_d),
@@ -371,6 +419,7 @@ module core(
         .o_pc_d_e        (pc_e),
         .o_pc_target     (pc_target_e),
         .o_pc_predict    (pc_predict_e),
+        .o_bpu_pht_idx   (bpu_pht_idx_e),
         .o_rs1_fwd_sel   (rs1_fwd_sel_e),
         .o_rs2_fwd_sel   (rs2_fwd_sel_e),
         .o_is_m_ext      (is_m_ext_e),
@@ -391,18 +440,21 @@ module core(
         .i_pc            (pc_e),
         .i_fwd_e_m       (alu_res_m),
         .i_fwd_mem_read_m(mem_read_m),
-        .i_fwd_load_m    (load_data_m_fast),
+        .i_fwd_mem_mask_m(mem_mask_m),
+        .i_fwd_load_m    (dram_fast_word),
         .i_fwd_m_w       (wb_data_arch),
         .i_fwd_m_m       (wb_data_m2),
         .i_fwd_rd_m      (rd_addr_m),
         .i_fwd_reg_write_m(reg_write_m),
         .i_fwd_rd_m2     (rd_addr_m2),
         .i_fwd_reg_write_m2(reg_write_m2),
+        .i_fwd_is_mul_m2 (is_mul_m2),
         .i_fwd_rd_w      (rd_addr_w),
         .i_fwd_reg_write_w(reg_write_w),
         .i_pc_d_e        (pc_e),
         .i_pc_target     (pc_target_e),
         .i_pc_predict    (pc_predict_e),
+        .i_bpu_pht_idx   (bpu_pht_idx_e),
         .i_rs1_fwd_sel   (rs1_fwd_sel_e),
         .i_rs2_fwd_sel   (rs2_fwd_sel_e),
         .i_alu_ctrl      (alu_ctrl_e),
@@ -434,6 +486,11 @@ module core(
         .o_update_en     (update_en_e),
         .o_update_pc     (update_pc_e),
         .o_update_target (update_target_e),
+        .o_update_bpu_target(update_bpu_target_e),
+        .o_update_pht_idx(update_pht_idx_e),
+        .o_update_is_cond(update_is_cond_e),
+        .o_update_is_call(update_is_call_e),
+        .o_update_is_return(update_is_return_e),
         .o_error         (error_e),
         .o_m_busy        (m_busy_e),
         .o_is_mul        (is_mul_ex2),
@@ -463,12 +520,15 @@ module core(
         .i_update_en     (update_en_e),
         .i_update_pc     (update_pc_e),
         .i_update_target (update_target_e),
+        .i_update_bpu_target(update_bpu_target_e),
+        .i_update_pht_idx(update_pht_idx_e),
+        .i_update_is_cond(update_is_cond_e),
+        .i_update_is_call(update_is_call_e),
+        .i_update_is_return(update_is_return_e),
         .i_branch_error  (error_e),
         .o_rd_addr       (rd_addr_m),
         .o_alu_res       (alu_res_m),
         .o_mem_addr      (mem_addr_m),
-        .o_cache_tag_indices(dram_tag_indices),
-        .o_cache_data_indices(dram_data_indices),
         .o_a2_data       (a2_data_m),
         .o_mem_read      (mem_read_m),
         .o_mem_write     (mem_write_m),
@@ -482,20 +542,38 @@ module core(
         .o_update_en     (update_en_m),
         .o_update_pc     (update_pc_m),
         .o_update_target (update_target_m),
+        .o_update_bpu_target(update_bpu_target_m),
+        .o_update_pht_idx(update_pht_idx_m),
+        .o_update_is_cond(update_is_cond_m),
+        .o_update_is_call(update_is_call_m),
+        .o_update_is_return(update_is_return_m),
         .o_branch_error  (branch_error_m)
     );
 
     assign dram_wen   = mem_write_m;
     assign dram_ren   = mem_read_m;
     assign dram_addr  = mem_addr_m[`RAM_ADDR_BUS];
+    // Start the DCache lookup while the memory instruction is still in EX2.
+    // The lookup result is captured on the same edge as the instruction enters
+    // M1, so M1 sees registered tag/data without adding a hit-latency cycle.
+    // Four physical index copies preserve the bounded LUTRAM address fanout.
+    assign dram_probe_addr    = mem_addr_e[`RAM_ADDR_BUS];
+    assign dram_tag_indices   = {4{mem_addr_e[12:4]}};
+    assign dram_data_indices  = {4{mem_addr_e[12:4]}};
+    assign dram_probe_advance = !stall_e_m;
+    assign dram_probe_kill    = flush_e_m;
     assign dram_wdata = a2_data_m;
     assign dram_mask  = mem_mask_m;
 
-    stage_m2 u_stage_m1_fast (
+    // Format the accepted load while it is still in M1, then capture the
+    // architectural value on the existing M1/M2 edge. Consumers one slot
+    // later now forward from a local register instead of traversing the DCache
+    // response register, load extension and WB mux in one 250 MHz cycle.
+    stage_m2 u_stage_m1_load_format (
         .i_mem_mask      (mem_mask_m),
         .i_load_unsigned (load_unsigned_m),
-        .i_dram_rdata    (dram_fast_rdata),
-        .o_mem_rdata     (load_data_m_fast)
+        .i_dram_rdata    (dram_m1_rdata),
+        .o_mem_rdata     (mem_data_m)
     );
 
     reg_m1_m2 u_reg_m1_m2 (
@@ -505,27 +583,18 @@ module core(
         .i_stall         (stall_m_w),
         .i_rd_addr       (rd_addr_m),
         .i_alu_res       (alu_res_m),
-        .i_mem_mask      (mem_mask_m),
+        .i_mem_data      (mem_data_m),
         .i_wb_src        (wb_src_m),
         .i_reg_write     (reg_write_m),
-        .i_load_unsigned (load_unsigned_m),
         .i_is_mul        (is_mul_m),
         .i_m_op          (m_op_m),
         .o_rd_addr       (rd_addr_m2),
         .o_alu_res       (alu_res_m2),
-        .o_mem_mask      (mem_mask_m2),
+        .o_mem_data      (mem_data_m2),
         .o_wb_src        (wb_src_m2),
         .o_reg_write     (reg_write_m2),
-        .o_load_unsigned (load_unsigned_m2),
         .o_is_mul        (is_mul_m2),
         .o_m_op          (m_op_m2)
-    );
-
-    stage_m2 u_stage_m2 (
-        .i_mem_mask      (mem_mask_m2),
-        .i_load_unsigned (load_unsigned_m2),
-        .i_dram_rdata    (dram_rdata),
-        .o_mem_rdata     (mem_data_m2)
     );
 
     // Select the architectural result before the M2/WB register.  The WB
@@ -557,29 +626,54 @@ module core(
 
     assign mul_wb_consume = is_mul_w && reg_write_w;
     assign mul_fifo_enqueue = mul_result_valid &&
-                              !(mul_wb_consume && (mul_fifo_count == 0));
-    assign mul_fifo_dequeue = mul_wb_consume && (mul_fifo_count != 0);
-    assign mul_result_for_wb = (mul_fifo_count != 0) ?
-                               mul_result_fifo[mul_fifo_head] : mul_result;
+                              !(mul_wb_consume && !mul_fifo_nonempty);
+    assign mul_fifo_dequeue = mul_wb_consume && mul_fifo_nonempty;
+    assign mul_result_for_wb = mul_fifo_nonempty ? mul_fifo_data0 : mul_result;
     assign wb_data_arch = is_mul_w ? mul_result_for_wb : wb_data_w;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            mul_fifo_head  <= '0;
-            mul_fifo_tail  <= '0;
             mul_fifo_count <= '0;
+            mul_fifo_nonempty <= 1'b0;
         end else begin
-            if (mul_fifo_enqueue) begin
-                mul_result_fifo[mul_fifo_tail] <= mul_result;
-                mul_fifo_tail <= mul_fifo_tail + 2'd1;
-            end
-            if (mul_fifo_dequeue) begin
-                mul_fifo_head <= mul_fifo_head + 2'd1;
-            end
-
             unique case ({mul_fifo_enqueue, mul_fifo_dequeue})
-                2'b10: mul_fifo_count <= mul_fifo_count + 3'd1;
-                2'b01: mul_fifo_count <= mul_fifo_count - 3'd1;
+                2'b10: begin
+                    unique case (mul_fifo_count)
+                        3'd0: mul_fifo_data0 <= mul_result;
+                        3'd1: mul_fifo_data1 <= mul_result;
+                        3'd2: mul_fifo_data2 <= mul_result;
+                        default: mul_fifo_data3 <= mul_result;
+                    endcase
+                    mul_fifo_count <= mul_fifo_count + 3'd1;
+                    mul_fifo_nonempty <= 1'b1;
+                end
+                2'b01: begin
+                    mul_fifo_data0 <= mul_fifo_data1;
+                    mul_fifo_data1 <= mul_fifo_data2;
+                    mul_fifo_data2 <= mul_fifo_data3;
+                    mul_fifo_count <= mul_fifo_count - 3'd1;
+                    mul_fifo_nonempty <= (mul_fifo_count != 3'd1);
+                end
+                2'b11: begin
+                    unique case (mul_fifo_count)
+                        3'd1: mul_fifo_data0 <= mul_result;
+                        3'd2: begin
+                            mul_fifo_data0 <= mul_fifo_data1;
+                            mul_fifo_data1 <= mul_result;
+                        end
+                        3'd3: begin
+                            mul_fifo_data0 <= mul_fifo_data1;
+                            mul_fifo_data1 <= mul_fifo_data2;
+                            mul_fifo_data2 <= mul_result;
+                        end
+                        default: begin
+                            mul_fifo_data0 <= mul_fifo_data1;
+                            mul_fifo_data1 <= mul_fifo_data2;
+                            mul_fifo_data2 <= mul_fifo_data3;
+                            mul_fifo_data3 <= mul_result;
+                        end
+                    endcase
+                end
                 default: mul_fifo_count <= mul_fifo_count;
             endcase
         end

@@ -27,6 +27,11 @@ module reg_ex_m1 (
     input logic                               i_update_en,
     input logic [`PC_BUS]                     i_update_pc,
     input logic [`PC_BUS]                     i_update_target,
+    input logic [`PC_BUS]                     i_update_bpu_target,
+    input logic [7:0]                         i_update_pht_idx,
+    input logic                               i_update_is_cond,
+    input logic                               i_update_is_call,
+    input logic                               i_update_is_return,
     input logic                               i_branch_error,
 
     output logic [`RF_BUS]                    o_rd_addr,
@@ -35,11 +40,6 @@ module reg_ex_m1 (
     // bounded bank group; this does not add a pipeline stage.
     (* max_fanout = 32 *) output logic [`DATA_BUS] o_alu_res,
     output logic [`DATA_BUS]                  o_mem_addr,
-    // Four explicit tag-index and four data-index register copies keep each
-    // asynchronous LUTRAM bank group local. All copies capture the same EX2
-    // address on this existing boundary, so cache latency is unchanged.
-    output logic [35:0]                       o_cache_tag_indices,
-    output logic [35:0]                       o_cache_data_indices,
     output logic [`DATA_BUS]                  o_a2_data,
 
     output logic                              o_mem_read,
@@ -54,6 +54,11 @@ module reg_ex_m1 (
     output logic                              o_update_en,
     output logic [`PC_BUS]                    o_update_pc,
     output logic [`PC_BUS]                    o_update_target,
+    output logic [`PC_BUS]                    o_update_bpu_target,
+    output logic [7:0]                        o_update_pht_idx,
+    output logic                              o_update_is_cond,
+    output logic                              o_update_is_call,
+    output logic                              o_update_is_return,
     output logic                              o_branch_error
 
 );
@@ -63,8 +68,6 @@ module reg_ex_m1 (
             o_rd_addr       <= '0;
             o_alu_res       <= '0;
             o_mem_addr      <= '0;
-            o_cache_tag_indices  <= '0;
-            o_cache_data_indices <= '0;
             o_a2_data       <= '0;
             o_mem_read      <= 1'b0;
             o_mem_write     <= 1'b0;
@@ -78,13 +81,16 @@ module reg_ex_m1 (
             o_update_en     <= 1'b0;
             o_update_pc     <= '0;
             o_update_target <= '0;
+            o_update_bpu_target <= '0;
+            o_update_pht_idx <= '0;
+            o_update_is_cond <= 1'b0;
+            o_update_is_call <= 1'b0;
+            o_update_is_return <= 1'b0;
             o_branch_error  <= 1'b0;
         end else if (i_flush) begin
             o_rd_addr       <= '0;
             o_alu_res       <= '0;
             o_mem_addr      <= '0;
-            o_cache_tag_indices  <= '0;
-            o_cache_data_indices <= '0;
             o_a2_data       <= '0;
             o_mem_read      <= 1'b0;
             o_mem_write     <= 1'b0;
@@ -98,13 +104,16 @@ module reg_ex_m1 (
             o_update_en     <= 1'b0;
             o_update_pc     <= '0;
             o_update_target <= '0;
+            o_update_bpu_target <= '0;
+            o_update_pht_idx <= '0;
+            o_update_is_cond <= 1'b0;
+            o_update_is_call <= 1'b0;
+            o_update_is_return <= 1'b0;
             o_branch_error  <= 1'b0;
         end else if (!i_stall) begin
             o_rd_addr       <= i_rd_addr;
             o_alu_res       <= i_alu_res;
             o_mem_addr      <= i_mem_addr;
-            o_cache_tag_indices  <= {4{i_mem_addr[12:4]}};
-            o_cache_data_indices <= {4{i_mem_addr[12:4]}};
             o_a2_data       <= i_a2_data;
             o_mem_read      <= i_mem_read;
             o_mem_write     <= i_mem_write;
@@ -118,6 +127,11 @@ module reg_ex_m1 (
             o_update_en     <= i_update_en;
             o_update_pc     <= i_update_pc;
             o_update_target <= i_update_target;
+            o_update_bpu_target <= i_update_bpu_target;
+            o_update_pht_idx <= i_update_pht_idx;
+            o_update_is_cond <= i_update_is_cond;
+            o_update_is_call <= i_update_is_call;
+            o_update_is_return <= i_update_is_return;
             o_branch_error  <= i_branch_error;
         end
     end

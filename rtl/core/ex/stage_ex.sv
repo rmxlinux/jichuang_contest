@@ -22,6 +22,7 @@ module stage_ex(
     input  logic  [`PC_BUS]                 i_pc,
     input  logic  [`DATA_BUS]               i_fwd_e_m,
     input  logic                            i_fwd_mem_read_m,
+    input  logic  [3:0]                     i_fwd_mem_mask_m,
     input  logic  [`DATA_BUS]               i_fwd_load_m,
     input  logic  [`DATA_BUS]               i_fwd_m_w,
     input  logic  [`DATA_BUS]               i_fwd_m_m,
@@ -29,12 +30,14 @@ module stage_ex(
     input  logic                            i_fwd_reg_write_m,
     input  logic  [`RF_BUS]                 i_fwd_rd_m2,
     input  logic                            i_fwd_reg_write_m2,
+    input  logic                            i_fwd_is_mul_m2,
     input  logic  [`RF_BUS]                 i_fwd_rd_w,
     input  logic                            i_fwd_reg_write_w,
 
     input  logic  [`PC_BUS]                 i_pc_d_e,
     input  logic  [`PC_BUS]                 i_pc_target,
     input  logic  [`PC_BUS]                 i_pc_predict,
+    input  logic  [7:0]                     i_bpu_pht_idx,
 
     input  logic  [1:0]                     i_rs1_fwd_sel,
     input  logic  [1:0]                     i_rs2_fwd_sel,
@@ -75,6 +78,11 @@ module stage_ex(
     output logic                            o_update_en,
     output logic  [`PC_BUS]                 o_update_pc,
     output logic  [`PC_BUS]                 o_update_target,
+    output logic  [`PC_BUS]                 o_update_bpu_target,
+    output logic  [7:0]                     o_update_pht_idx,
+    output logic                            o_update_is_cond,
+    output logic                            o_update_is_call,
+    output logic                            o_update_is_return,
     output logic                            o_error,
 
     output logic                            o_m_busy,
@@ -101,6 +109,12 @@ module stage_ex(
     (* max_fanout = 16 *) logic [`DATA_BUS] rs2_exec_final;
     logic [`DATA_BUS] rs1_exec_registered;
     logic [`DATA_BUS] rs2_exec_registered;
+    logic             rs1_late_m1_q;
+    logic             rs1_late_m2_q;
+    logic             rs1_late_w_q;
+    logic             rs2_late_m1_q;
+    logic             rs2_late_m2_q;
+    logic             rs2_late_w_q;
     logic [`RF_BUS]   rs1_addr_q;
     logic [`RF_BUS]   rs2_addr_q;
     logic [`DATA_BUS] imm_q;
@@ -108,6 +122,7 @@ module stage_ex(
     logic [`PC_BUS]   pc_d_e_q;
     logic [`PC_BUS]   pc_target_q;
     logic [`PC_BUS]   pc_predict_q;
+    logic [7:0]       bpu_pht_idx_q;
     logic [3:0]       alu_ctrl_q;
     logic [2:0]       func3_q;
     logic             is_branch_q;
@@ -125,6 +140,13 @@ module stage_ex(
     logic             load_unsigned_q;
     logic [`PC_BUS]   t1_data;
     logic [`DATA_BUS] alu_res_raw;
+    logic [`DATA_BUS] fast_alu1;
+    logic [`DATA_BUS] fast_alu2;
+    logic [`DATA_BUS] fast_alu_res;
+    logic             fast_alu_op_q;
+    logic             late_load_rs1;
+    logic             late_load_rs2;
+    logic             fast_load_active;
 
     // ---- Forwarding mux ----
     always_comb begin
@@ -157,53 +179,31 @@ module stage_ex(
             rs2_exec_mux = stalled_operands_valid_q ? stalled_rs2_q : i_rs2_data;
         end
 
-        // With one load-use bubble the consumer reaches EX2 in the same cycle
-        // that the producer's registered response is present in M2.  Override
-        // the EX1-captured operand here.  A matching M1 producer is younger
-        // than M2 and therefore suppresses the override.
+        // The ID-stage forwarding decision tells us when the immediately
+        // preceding EX2 producer will enter M1 beside this instruction.  The
+        // remaining load-use case is predecoded while the consumer is in EX1
+        // and its load is in M1.  Consequently the late data mux is selected
+        // only by these local registers; WB/M2 rd-address comparisons no
+        // longer sit in front of the ALU and branch units.
         rs1_exec_registered = rs1_exec_q;
-        if (!i_fwd_mem_read_m && i_fwd_reg_write_m &&
-                     (i_fwd_rd_m != '0) &&
-                     (i_fwd_rd_m == rs1_addr_q)) begin
+        if (rs1_late_m1_q && !i_fwd_mem_read_m) begin
             rs1_exec_registered = i_fwd_e_m;
-        end else if (i_fwd_reg_write_m2 && (i_fwd_rd_m2 != '0) &&
-            (i_fwd_rd_m2 == rs1_addr_q) &&
-            !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
-              (i_fwd_rd_m == rs1_addr_q))) begin
+        end else if (rs1_late_m2_q) begin
             rs1_exec_registered = i_fwd_m_m;
-        end else if (i_fwd_reg_write_w && (i_fwd_rd_w != '0) &&
-                     (i_fwd_rd_w == rs1_addr_q) &&
-                     !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
-                       (i_fwd_rd_m == rs1_addr_q))) begin
+        end else if (rs1_late_w_q) begin
             rs1_exec_registered = i_fwd_m_w;
         end
         rs1_exec_final = rs1_exec_registered;
-        if (i_fwd_mem_read_m && i_fwd_reg_write_m &&
-            (i_fwd_rd_m != '0) && (i_fwd_rd_m == rs1_addr_q)) begin
-            rs1_exec_final = i_fwd_load_m;
-        end
 
         rs2_exec_registered = rs2_exec_q;
-        if (!i_fwd_mem_read_m && i_fwd_reg_write_m &&
-                     (i_fwd_rd_m != '0) &&
-                     (i_fwd_rd_m == rs2_addr_q)) begin
+        if (rs2_late_m1_q && !i_fwd_mem_read_m) begin
             rs2_exec_registered = i_fwd_e_m;
-        end else if (i_fwd_reg_write_m2 && (i_fwd_rd_m2 != '0) &&
-            (i_fwd_rd_m2 == rs2_addr_q) &&
-            !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
-              (i_fwd_rd_m == rs2_addr_q))) begin
+        end else if (rs2_late_m2_q) begin
             rs2_exec_registered = i_fwd_m_m;
-        end else if (i_fwd_reg_write_w && (i_fwd_rd_w != '0) &&
-                     (i_fwd_rd_w == rs2_addr_q) &&
-                     !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
-                       (i_fwd_rd_m == rs2_addr_q))) begin
+        end else if (rs2_late_w_q) begin
             rs2_exec_registered = i_fwd_m_w;
         end
         rs2_exec_final = rs2_exec_registered;
-        if (i_fwd_mem_read_m && i_fwd_reg_write_m &&
-            (i_fwd_rd_m != '0) && (i_fwd_rd_m == rs2_addr_q)) begin
-            rs2_exec_final = i_fwd_load_m;
-        end
 
         t1_data = (inst_spec_q == `EX_JALR) ? rs1_exec_registered : pc_d_e_q;
         a1_data = (inst_spec_q == `EX_AUIPC) ? pc_q :
@@ -234,6 +234,12 @@ module stage_ex(
         if (!i_rst_n) begin
             rs1_exec_q       <= '0;
             rs2_exec_q       <= '0;
+            rs1_late_m1_q    <= 1'b0;
+            rs1_late_m2_q    <= 1'b0;
+            rs1_late_w_q     <= 1'b0;
+            rs2_late_m1_q    <= 1'b0;
+            rs2_late_m2_q    <= 1'b0;
+            rs2_late_w_q     <= 1'b0;
             rs1_addr_q       <= '0;
             rs2_addr_q       <= '0;
             imm_q            <= '0;
@@ -241,6 +247,7 @@ module stage_ex(
             pc_d_e_q         <= '0;
             pc_target_q      <= '0;
             pc_predict_q     <= '0;
+            bpu_pht_idx_q    <= '0;
             alu_ctrl_q       <= `ALU_ADD;
             func3_q          <= '0;
             is_branch_q      <= 1'b0;
@@ -259,6 +266,12 @@ module stage_ex(
         end else if (i_flush_e) begin
             rs1_exec_q       <= '0;
             rs2_exec_q       <= '0;
+            rs1_late_m1_q    <= 1'b0;
+            rs1_late_m2_q    <= 1'b0;
+            rs1_late_w_q     <= 1'b0;
+            rs2_late_m1_q    <= 1'b0;
+            rs2_late_m2_q    <= 1'b0;
+            rs2_late_w_q     <= 1'b0;
             rs1_addr_q       <= '0;
             rs2_addr_q       <= '0;
             imm_q            <= '0;
@@ -266,6 +279,7 @@ module stage_ex(
             pc_d_e_q         <= '0;
             pc_target_q      <= '0;
             pc_predict_q     <= '0;
+            bpu_pht_idx_q    <= '0;
             alu_ctrl_q       <= `ALU_ADD;
             func3_q          <= '0;
             is_branch_q      <= 1'b0;
@@ -286,9 +300,50 @@ module stage_ex(
             // as older producers become available through late forwarding.
             rs1_exec_q       <= rs1_exec_final;
             rs2_exec_q       <= rs2_exec_final;
+            // A held M1 load has no registered result yet.  Retain that one
+            // selection until the miss/response completes; all other selected
+            // values have just been absorbed into the operand registers.
+            rs1_late_m1_q    <= rs1_late_m1_q && i_fwd_mem_read_m &&
+                                  i_fwd_reg_write_m &&
+                                  (i_fwd_rd_m == rs1_addr_q);
+            rs1_late_m2_q    <= 1'b0;
+            rs1_late_w_q     <= 1'b0;
+            rs2_late_m1_q    <= rs2_late_m1_q && i_fwd_mem_read_m &&
+                                  i_fwd_reg_write_m &&
+                                  (i_fwd_rd_m == rs2_addr_q);
+            rs2_late_m2_q    <= 1'b0;
+            rs2_late_w_q     <= 1'b0;
         end else begin
             rs1_exec_q       <= rs1_exec_mux;
             rs2_exec_q       <= rs2_exec_mux;
+            // FWD_E_M names the producer that is currently in EX2 and will be
+            // in M1 after this edge.  A non-fast load-use bubble instead puts
+            // the load in M1 now, so remember that its data arrives in M2.
+            rs1_late_m1_q    <= (i_rs1_fwd_sel == `FWD_E_M);
+            rs1_late_m2_q    <= (i_rs1_fwd_sel != `FWD_E_M) &&
+                                  i_fwd_mem_read_m && i_fwd_reg_write_m &&
+                                  (i_fwd_rd_m != '0) &&
+                                  (i_fwd_rd_m == i_rs1_addr);
+            // MUL data bypasses the ordinary M2 value mux and becomes
+            // architectural only at WB, so a matching MUL in M2 needs one
+            // extra predecoded late selection.  Any younger M1 writer wins.
+            rs1_late_w_q     <= (i_rs1_fwd_sel != `FWD_E_M) &&
+                                  !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
+                                    (i_fwd_rd_m == i_rs1_addr)) &&
+                                  i_fwd_is_mul_m2 && i_fwd_reg_write_m2 &&
+                                  (i_fwd_rd_m2 != '0) &&
+                                  (i_fwd_rd_m2 == i_rs1_addr);
+            rs2_late_m1_q    <= (i_rs2_fwd_sel == `FWD_E_M);
+            rs2_late_m2_q    <= (i_rs2_fwd_sel != `FWD_E_M) &&
+                                  i_fwd_mem_read_m && i_fwd_reg_write_m &&
+                                  (i_fwd_rd_m != '0) &&
+                                  (i_fwd_rd_m == i_rs2_addr);
+            rs2_late_w_q     <= (i_rs2_fwd_sel != `FWD_E_M) &&
+                                  !(i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
+                                    (i_fwd_rd_m == i_rs2_addr)) &&
+                                  i_fwd_is_mul_m2 && i_fwd_reg_write_m2 &&
+                                  (i_fwd_rd_m2 != '0) &&
+                                  (i_fwd_rd_m2 == i_rs2_addr);
             rs1_addr_q       <= i_rs1_addr;
             rs2_addr_q       <= i_rs2_addr;
             imm_q            <= i_imm;
@@ -296,6 +351,7 @@ module stage_ex(
             pc_d_e_q         <= i_pc_d_e;
             pc_target_q      <= i_pc_target;
             pc_predict_q     <= i_pc_predict;
+            bpu_pht_idx_q    <= i_bpu_pht_idx;
             alu_ctrl_q       <= i_alu_ctrl;
             func3_q          <= i_func3;
             is_branch_q      <= i_is_branch;
@@ -322,9 +378,46 @@ module stage_ex(
         .o_alu_res  (alu_res_raw)
     );
 
+    // Timing-bounded zero-bubble path. The asynchronous DCache word can reach
+    // only this small ALU subset; shifts, compares, branch, memory, CSR and M
+    // operations use registered/M2 operands and therefore cannot inherit the
+    // former broad LUTRAM-to-EX timing cone.
+    assign fast_alu_op_q = reg_write_q && !mem_read_q && !mem_write_q &&
+                           !is_branch_q && !is_m_ext_q &&
+                           (inst_spec_q == '0) &&
+                           ((alu_ctrl_q == `ALU_ADD) ||
+                            (alu_ctrl_q == `ALU_SUB) ||
+                            (alu_ctrl_q == `ALU_AND) ||
+                            (alu_ctrl_q == `ALU_OR)  ||
+                            (alu_ctrl_q == `ALU_XOR));
+    assign late_load_rs1 = i_fwd_mem_read_m &&
+                           (i_fwd_mem_mask_m == `MASK_WORD) &&
+                           i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
+                           (i_fwd_rd_m == rs1_addr_q);
+    assign late_load_rs2 = i_fwd_mem_read_m &&
+                           (i_fwd_mem_mask_m == `MASK_WORD) &&
+                           i_fwd_reg_write_m && (i_fwd_rd_m != '0) &&
+                           (i_fwd_rd_m == rs2_addr_q);
+    assign fast_load_active = fast_alu_op_q &&
+                              (late_load_rs1 || late_load_rs2);
+    assign fast_alu1 = late_load_rs1 ? i_fwd_load_m : rs1_exec_registered;
+    assign fast_alu2 = is_rs2_imm_q ? imm_q :
+                       (late_load_rs2 ? i_fwd_load_m : rs2_exec_registered);
+
+    always_comb begin
+        unique case (alu_ctrl_q)
+            `ALU_AND: fast_alu_res = fast_alu1 & fast_alu2;
+            `ALU_OR:  fast_alu_res = fast_alu1 | fast_alu2;
+            `ALU_XOR: fast_alu_res = fast_alu1 ^ fast_alu2;
+            `ALU_SUB: fast_alu_res = fast_alu1 - fast_alu2;
+            default:  fast_alu_res = fast_alu1 + fast_alu2;
+        endcase
+    end
+
     // ---- Branch unit (produces branch redirect) ----
     logic            branch_error;
     logic [`PC_BUS]  branch_update_target;
+    logic [`PC_BUS]  branch_bpu_target;
 
     branch_cmp u_branch_cmp (
         .i_b1_data       (rs1_exec_registered),
@@ -341,6 +434,7 @@ module stage_ex(
         .o_update_en     (o_update_en),
         .o_update_pc     (o_update_pc),
         .o_update_target (branch_update_target),
+        .o_bpu_target    (branch_bpu_target),
         .o_error         (branch_error),
         .o_right_pc      ()
     );
@@ -505,6 +599,19 @@ module stage_ex(
     assign o_reg_write     = reg_write_q;
     assign o_mem_mask      = mem_mask_q;
     assign o_load_unsigned = load_unsigned_q;
+    assign o_update_bpu_target = branch_bpu_target;
+    assign o_update_pht_idx = bpu_pht_idx_q;
+    assign o_update_is_cond = is_branch_q;
+    assign o_update_is_call = o_update_en &&
+                              ((inst_spec_q == `EX_JAL) ||
+                               (inst_spec_q == `EX_JALR)) &&
+                              ((rd_addr_q == 5'd1) || (rd_addr_q == 5'd5));
+    assign o_update_is_return = o_update_en &&
+                                (inst_spec_q == `EX_JALR) &&
+                                (rd_addr_q == 5'd0) &&
+                                ((rs1_addr_q == 5'd1) ||
+                                 (rs1_addr_q == 5'd5)) &&
+                                (imm_q == 32'd0);
 
     always_comb begin
         o_mem_addr = rs1_exec_registered + imm_q;
@@ -524,7 +631,8 @@ module stage_ex(
                 `EX_ECALL,
                 `EX_EBREAK,
                 `EX_MRET:         o_alu_res = 32'h0;  // 不写 rd
-                default:          o_alu_res = alu_res_raw;
+                default:          o_alu_res = fast_load_active ?
+                                                   fast_alu_res : alu_res_raw;
             endcase
         end
     end
