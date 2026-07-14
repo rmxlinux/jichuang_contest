@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-07-09T13:35:33+08:00",
+  "trigger": "Board srcWithMext shows SEG high digits 0x374 instead of 0x378 while Verilator passes, indicating four M-extension subtests fail only on FPGA.",
+  "backup_dir": "backup/20260709_133533_div_packing_fix",
+  "files_modified": [
+    {
+      "path": "rtl/core/execute/MulDivUnit.sv",
+      "change_type": "logic_fix",
+      "notes": "Changed DIV_0 result unpacking to match Vivado 2023.2 div_gen remainder-mode output: quotient is m_axis_dout_tdata[63:32], remainder is [31:0]."
+    },
+    {
+      "path": "rtl/ip/DIV_0.sv",
+      "change_type": "simulation_model_fix",
+      "notes": "Changed the Verilator behavior model to emit m_axis_dout_tdata as {quotient, remainder}, matching generated Vivado DIV_0 demo testbench behavior."
+    },
+    {
+      "path": "docs/fpga/ip_timing_alignment.md",
+      "change_type": "documentation",
+      "notes": "Documented the DIV_0 output packing contract, the Vivado demo testbench evidence, and the board symptom where srcWithMext reaches 0x374xxxxx instead of 0x378xxxxx."
+    },
+    {
+      "path": "docs/rtl_changes.json",
+      "change_type": "documentation",
+      "notes": "Recorded the DIV_0 packing alignment fix and verification evidence."
+    }
+  ],
+  "cascade_scope": "recompile_and_regenerate_vivado_ip_project",
+  "verification": [
+    "Generated a temporary Vivado 2023.2 DIV_0 div_gen IP with the current Tcl parameters. Its demo_tb/tb_DIV_0.vhd assigns remainder <= m_axis_dout_tdata(31 downto 0) and quotient <= m_axis_dout_tdata(63 downto 32).",
+    "make sim-rv32 SUITE=rv32um BUILD_JOBS=4 OBJCACHE= passed all 8 rv32um tests: div, divu, mul, mulh, mulhsu, mulhu, rem, remu.",
+    "make sim-src TEST=srcWithMext MAX_CYCLES=500000000 BUILD_JOBS=4 OBJCACHE= reached SEG last_nonzero_raw=0x37800000 with mext_count_from_seg=8; it timed out before the final pass marker because the 500M-cycle cap was below this build's full runtime."
+  ],
+  "notes": "Root cause: the previous RTL and Verilator DIV_0 model were self-consistently wrong, both treating [31:0] as quotient and [63:32] as remainder. Verilator therefore passed, while FPGA used the real Vivado div_gen packing and caused DIV/DIVU/REM/REMU subtests to fail. Rebuild the Vivado project or regenerate DIV_0 before producing a new bitstream."
+}
